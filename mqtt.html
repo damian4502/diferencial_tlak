@@ -82,7 +82,7 @@
   </div>
 
   <script>
-    const client = mqtt.connect('ws://broker.hivemq.com:8884/mqtt');
+    const client = mqtt.connect('wss://broker.hivemq.com:8884/mqtt');
 
     let hist_delta = [];
     let offset = parseFloat(localStorage.getItem('delta_offset')) || 0;
