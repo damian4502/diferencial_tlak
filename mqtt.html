@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="sl">
+<head>
+  <meta charset="UTF-8">
+  <title>Vila Šentjane - MQTT Nadzor (zglajeno)</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; text-align: center; background: #f4f4f4; margin: 0; padding: 20px; }
+    .container { max-width: 1100px; margin: 0 auto; }
+    .card { background: white; border-radius: 12px; padding: 20px; margin: 15px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); }
+    .value { font-size: 2.4em; font-weight: bold; margin: 8px 0; }
+    .label { font-size: 1.1em; color: #555; }
+    .raw { font-size: 0.85em; color: #888; margin-top: 4px; }
+    .delta { font-size: 2.6em; font-weight: bold; color: #d32f2f; }
+    .stats { font-size: 1.1em; margin: 10px 0; }
+    button { margin: 5px; padding: 10px 16px; font-size: 1em; cursor: pointer; }
+    input { padding: 8px; font-size: 1em; margin: 5px; }
+    .name-input { display: flex; justify-content: center; align-items: center; gap: 8px; margin: 10px 0; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Vila Šentjane - MQTT Nadzor (zglajeno)</h1>
+
+    <!-- Sensor 1 -->
+    <div class="card">
+      <div class="name-input">
+        <input id="name1" type="text" value="Sensor 1 (hodnik)" style="width:280px;">
+        <button onclick="saveNames()">Shrani imena</button>
+      </div>
+      <div class="value" id="s1_pressure">--- Pa</div>
+      <div class="label" id="label1">Sensor 1 (hodnik - referenca)</div>
+      <div class="value" id="s1_temp" style="font-size:1.6em;">--- °C</div>
+      <div class="value" id="s1_hum" style="font-size:1.6em;">--- %</div>
+      <div class="raw" id="raw1">surovo: ---</div>
+    </div>
+
+    <!-- Sensor 2 -->
+    <div class="card">
+      <div class="name-input">
+        <input id="name2" type="text" value="Sensor 2 (premakljiv)" style="width:280px;">
+      </div>
+      <div class="value" id="s2_pressure">--- Pa</div>
+      <div class="label" id="label2">Sensor 2 (premakljiv senzor)</div>
+      <div class="value" id="s2_temp" style="font-size:1.6em;">--- °C</div>
+      <div class="value" id="s2_hum" style="font-size:1.6em;">--- %</div>
+      <div class="raw" id="raw2">surovo: ---</div>
+    </div>
+
+    <!-- Delta -->
+    <div class="card">
+      <div class="delta" id="delta">--- Pa</div>
+      <div class="label">ΔP (razlika sensor1 - sensor2)</div>
+      
+      <div style="margin-top:15px;">
+        <button onclick="zeroOffset()">Zero (nastavi offset)</button>
+        <button onclick="resetOffset()">Reset offset</button>
+        <button onclick="resetHistory()">Reset zgodovine</button>
+      </div>
+
+      <div class="stats">
+        Avg: <span id="avg_delta">---</span> Pa &nbsp;&nbsp;&nbsp;
+        Min: <span id="min_delta">---</span> Pa &nbsp;&nbsp;&nbsp;
+        Max: <span id="max_delta">---</span> Pa
+      </div>
+
+      <div style="margin-top:10px;">
+        Max meritev za povprečje: 
+        <input type="number" id="maxSamples" value="30" min="1" style="width:80px;" onchange="saveMaxSamples()">
+      </div>
+    </div>
+
+    <!-- Graf -->
+    <div class="card">
+      <h2>Graf ΔP</h2>
+      <canvas id="deltaChart" width="900" height="400"></canvas>
+    </div>
+
+    <!-- Izvoz -->
+    <button onclick="exportToCSV()" style="font-size:1.1em; padding:12px 24px;">Izvozi v CSV</button>
+  </div>
+
+  <script>
+    const client = mqtt.connect('ws://broker.hivemq.com:8884/mqtt');
+
+    let hist_delta = [];
+    let offset = parseFloat(localStorage.getItem('delta_offset')) || 0;
+    let maxSamples = parseInt(localStorage.getItem('max_samples')) || 30;
+    let sensorName1 = localStorage.getItem('sensorName1') || "Sensor 1 (hodnik)";
+    let sensorName2 = localStorage.getItem('sensorName2') || "Sensor 2 (premakljiv)";
+
+    let chart;
+
+    document.getElementById('name1').value = sensorName1;
+    document.getElementById('name2').value = sensorName2;
+    document.getElementById('label1').textContent = sensorName1;
+    document.getElementById('label2').textContent = sensorName2;
+    document.getElementById('maxSamples').value = maxSamples;
+
+    function saveNames() {
+      sensorName1 = document.getElementById('name1').value;
+      sensorName2 = document.getElementById('name2').value;
+      localStorage.setItem('sensorName1', sensorName1);
+      localStorage.setItem('sensorName2', sensorName2);
+      document.getElementById('label1').textContent = sensorName1;
+      document.getElementById('label2').textContent = sensorName2;
+    }
+
+    function avg(arr) {
+      if (arr.length === 0) return 0;
+      return arr.reduce((a,b) => a + b, 0) / arr.length;
+    }
+
+    function updateStats(delta) {
+      hist_delta.push(delta);
+      if (hist_delta.length > maxSamples) hist_delta.shift();
+
+      document.getElementById('avg_delta').textContent = avg(hist_delta).toFixed(2);
+      document.getElementById('min_delta').textContent = Math.min(...hist_delta).toFixed(2);
+      document.getElementById('max_delta').textContent = Math.max(...hist_delta).toFixed(2);
+
+      if (chart) {
+        const time = new Date().toLocaleTimeString();
+        chart.data.labels.push(time);
+        chart.data.datasets[0].data.push(delta);
+        if (chart.data.labels.length > 100) {
+          chart.data.labels.shift();
+          chart.data.datasets[0].data.shift();
+        }
+        const vals = chart.data.datasets[0].data;
+        chart.options.scales.y.min = Math.floor(Math.min(...vals) - 2);
+        chart.options.scales.y.max = Math.ceil(Math.max(...vals) + 2);
+        chart.update();
+      }
+    }
+
+    function zeroOffset() {
+      const currentDelta = parseFloat(document.getElementById('delta').textContent);
+      if (!isNaN(currentDelta)) {
+        offset = currentDelta;
+        localStorage.setItem('delta_offset', offset);
+        alert(`Offset nastavljen na ${offset.toFixed(2)} Pa`);
+      }
+    }
+
+    function resetOffset() {
+      offset = 0;
+      localStorage.removeItem('delta_offset');
+      alert('Offset resetiran na 0 Pa');
+      // ponovno izračunaj delta
+      const p1 = parseFloat(document.getElementById('s1_pressure').textContent);
+      const p2 = parseFloat(document.getElementById('s2_pressure').textContent);
+      if (!isNaN(p1) && !isNaN(p2)) {
+        const delta = (p1 - p2) - offset;
+        document.getElementById('delta').textContent = delta.toFixed(2) + " Pa";
+      }
+    }
+
+    function resetHistory() {
+      hist_delta = [];
+      document.getElementById('avg_delta').textContent = '---';
+      document.getElementById('min_delta').textContent = '---';
+      document.getElementById('max_delta').textContent = '---';
+      if (chart) {
+        chart.data.labels = [];
+        chart.data.datasets[0].data = [];
+        chart.update();
+      }
+    }
+
+    function saveMaxSamples() {
+      maxSamples = parseInt(document.getElementById('maxSamples').value) || 30;
+      localStorage.setItem('max_samples', maxSamples);
+    }
+
+    function exportToCSV() {
+      if (hist_delta.length === 0) {
+        alert("Ni podatkov za izvoz!");
+        return;
+      }
+      let csv = "Čas;ΔP (Pa)\n";
+      hist_delta.forEach(item => {
+        csv += item.time + ";" + item.value.toFixed(2) + "\n";
+      });
+      const blob = new Blob([csv], { type: 'text/csv' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = "vila_sentjane_delta.csv";
+      a.click();
+    }
+
+    function initChart() {
+      const ctx = document.getElementById('deltaChart').getContext('2d');
+      chart = new Chart(ctx, {
+        type: 'line',
+        data: { labels: [], datasets: [{ label: 'ΔP (Pa)', data: [], borderColor: '#d32f2f', tension: 0.3, fill: false }] },
+        options: { responsive: true, scales: { y: { beginAtZero: false } } }
+      });
+    }
+
+    client.on('connect', () => {
+      console.log('Povezan na HiveMQ!');
+      client.subscribe('vila/sentjane/sensor1/#');
+      client.subscribe('vila/sentjane/sensor2/#');
+    });
+
+    client.on('message', (topic, msg) => {
+      const val = parseFloat(msg.toString());
+
+      if (topic === 'vila/sentjane/sensor1/pressure') {
+        document.getElementById('s1_pressure').textContent = val.toFixed(2) + " Pa";
+        document.getElementById('raw1').innerHTML = `surovo: ${val.toFixed(2)} Pa`;
+      }
+      if (topic === 'vila/sentjane/sensor1/temperature') document.getElementById('s1_temp').textContent = val.toFixed(2) + " °C";
+      if (topic === 'vila/sentjane/sensor1/humidity') document.getElementById('s1_hum').textContent = val.toFixed(2) + " %";
+
+      if (topic === 'vila/sentjane/sensor2/pressure') {
+        document.getElementById('s2_pressure').textContent = val.toFixed(2) + " Pa";
+        document.getElementById('raw2').innerHTML = `surovo: ${val.toFixed(2)} Pa`;
+      }
+      if (topic === 'vila/sentjane/sensor2/temperature') document.getElementById('s2_temp').textContent = val.toFixed(2) + " °C";
+      if (topic === 'vila/sentjane/sensor2/humidity') document.getElementById('s2_hum').textContent = val.toFixed(2) + " %";
+
+      const p1 = parseFloat(document.getElementById('s1_pressure').textContent);
+      const p2 = parseFloat(document.getElementById('s2_pressure').textContent);
+      if (!isNaN(p1) && !isNaN(p2)) {
+        const delta = (p1 - p2) - offset;
+        document.getElementById('delta').textContent = delta.toFixed(2) + " Pa";
+        updateStats(delta);
+      }
+    });
+
+    window.onload = function() {
+      initChart();
+    };
+
+    function updateStats(delta) {
+      const time = new Date().toLocaleTimeString();
+      hist_delta.push({time: time, value: delta});
+      if (hist_delta.length > maxSamples) hist_delta.shift();
+
+      document.getElementById('avg_delta').textContent = avg(hist_delta.map(x => x.value)).toFixed(2);
+      document.getElementById('min_delta').textContent = Math.min(...hist_delta.map(x => x.value)).toFixed(2);
+      document.getElementById('max_delta').textContent = Math.max(...hist_delta.map(x => x.value)).toFixed(2);
+
+      if (chart) {
+        chart.data.labels.push(time);
+        chart.data.datasets[0].data.push(delta);
+        if (chart.data.labels.length > 100) {
+          chart.data.labels.shift();
+          chart.data.datasets[0].data.shift();
+        }
+        const vals = chart.data.datasets[0].data;
+        chart.options.scales.y.min = Math.floor(Math.min(...vals) - 2);
+        chart.options.scales.y.max = Math.ceil(Math.max(...vals) + 2);
+        chart.update();
+      }
+    }
+
+    function avg(arr) {
+      if (arr.length === 0) return 0;
+      return arr.reduce((a,b) => a + b, 0) / arr.length;
+    }
+  </script>
+</body>
+</html>
