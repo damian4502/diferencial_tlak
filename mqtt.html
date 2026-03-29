@@ -45,6 +45,7 @@
       <div class="label" id="label2">Sensor 2 (premakljiv senzor)</div>
       <div class="value" id="s2_temp" style="font-size:1.6em;">--- °C</div>
       <div class="value" id="s2_hum" style="font-size:1.6em;">--- %</div>
+      <div class="value" id="s2_co2" style="font-size:1.6em;">--- ppm</div>
       <div class="raw" id="raw2">surovo: ---</div>
     </div>
 
@@ -220,6 +221,11 @@
         document.getElementById('s2_pressure').textContent = val.toFixed(2) + " Pa";
         document.getElementById('raw2').innerHTML = `surovo: ${val.toFixed(2)} Pa`;
       }
+
+      if (topic === 'vila/sentjane/sensor2/co2') {
+        document.getElementById('s2_co2').textContent = val + " ppm";
+      }
+
       if (topic === 'vila/sentjane/sensor2/temperature') document.getElementById('s2_temp').textContent = val.toFixed(2) + " °C";
       if (topic === 'vila/sentjane/sensor2/humidity') document.getElementById('s2_hum').textContent = val.toFixed(2) + " %";
 
